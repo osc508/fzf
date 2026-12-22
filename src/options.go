@@ -685,6 +685,7 @@ type Options struct {
 	ListLabel         labelOpts
 	PreviewLabel      labelOpts
 	Unicode           bool
+	SemanticTree      bool
 	Ambidouble        bool
 	Tabstop           int
 	WithShell         string
@@ -806,6 +807,7 @@ func defaultOptions() *Options {
 		Margin:       defaultMargin(),
 		Padding:      defaultMargin(),
 		Unicode:      true,
+		SemanticTree: true,
 		Ambidouble:   os.Getenv("RUNEWIDTH_EASTASIAN") == "1",
 		Tabstop:      8,
 		BorderLabel:  labelOpts{},
@@ -3400,6 +3402,10 @@ func parseOptions(index *int, opts *Options, allArgs []string) error {
 			opts.Unicode = false
 		case "--unicode":
 			opts.Unicode = true
+		case "--no-semantic-tree":
+			opts.SemanticTree = false
+		case "--semantic-tree":
+			opts.SemanticTree = true
 		case "--ambidouble":
 			opts.Ambidouble = true
 		case "--no-ambidouble":

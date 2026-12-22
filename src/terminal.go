@@ -27,6 +27,7 @@ import (
 
 	"github.com/junegunn/fzf/src/tui"
 	"github.com/junegunn/fzf/src/util"
+	osc508 "github.com/osc508/go"
 )
 
 // import "github.com/pkg/profile"
@@ -290,6 +291,7 @@ type Terminal struct {
 	infoCommand          string
 	infoStyle            infoStyle
 	infoPrefix           string
+	infoOutput           string // Last output of infoCommand
 	wrap                 bool
 	wrapWord             bool
 	wrapSign             string
@@ -494,6 +496,8 @@ type Terminal struct {
 	clickFooterColumn    int
 	proxyScript          string
 	setNativeLabel       func(string)
+	semanticTree         bool
+	semantics            *semantics
 	paneZoomer           paneZoomer
 	numLinesCache        map[int32]numLinesCacheValue
 	lastActivity         time.Time
@@ -554,6 +558,7 @@ const (
 	reqPreviewRefresh
 	reqPreviewDelayed
 
+	reqSemantics
 	reqActivate
 	reqClose
 	reqPrintQuery
@@ -1144,6 +1149,7 @@ func NewTerminal(opts *Options, eventBox *util.EventBox, executor *util.Executor
 		margin:             opts.Margin,
 		padding:            opts.Padding,
 		unicode:            opts.Unicode,
+		semanticTree:       opts.SemanticTree,
 		listenAddr:         opts.ListenAddr,
 		listenUnsafe:       opts.Unsafe,
 		borderShape:        opts.BorderShape,
@@ -3407,6 +3413,17 @@ func (t *Terminal) printLabel(window tui.Window, render labelPrinter, opts label
 }
 
 func (t *Terminal) move(y int, x int, clear bool) {
+	y = t.windowRow(y)
+	if clear {
+		t.window.MoveAndClear(y, x)
+	} else {
+		t.window.Move(y, x)
+	}
+}
+
+// windowRow is the row of the current window that line y is drawn on, which
+// depends on the layout.
+func (t *Terminal) windowRow(y int) int {
 	h := t.window.Height()
 
 	switch t.layout {
@@ -3437,12 +3454,7 @@ func (t *Terminal) move(y int, x int, clear bool) {
 			}
 		}
 	}
-
-	if clear {
-		t.window.MoveAndClear(y, x)
-	} else {
-		t.window.Move(y, x)
-	}
+	return y
 }
 
 func (t *Terminal) truncateQuery() {
@@ -3648,6 +3660,7 @@ func (t *Terminal) printInfoImpl() {
 	outputLen := len(output)
 	if t.infoCommand != "" {
 		output = t.executeCommand(t.infoCommand, false, true, true, true, output)
+		t.infoOutput = output
 		outputPrinter, outputLen = t.ansiLabelPrinter(output, &tui.ColInfo, false)
 	}
 
@@ -5568,6 +5581,7 @@ func (t *Terminal) printAll() {
 func (t *Terminal) flush() {
 	t.placeCursor()
 	if !t.suppress {
+		t.semantics.beginFrame()
 		windows := make([]tui.Window, 0, 9)
 		if t.border != nil {
 			windows = append(windows, t.border)
@@ -5603,6 +5617,7 @@ func (t *Terminal) flush() {
 			windows = append(windows, t.inputWindow)
 		}
 		t.tui.RefreshWindows(windows)
+		t.semantics.endFrame()
 	}
 }
 
@@ -5913,6 +5928,7 @@ func replacePlaceholder(params replacePlaceholderParams) (string, []string) {
 }
 
 func (t *Terminal) closeTui() {
+	t.semantics.close()
 	if t.zoomed && !t.cleanExit {
 		// Leave the final screen in the original area
 		t.zoomed = false
@@ -6061,9 +6077,11 @@ func (t *Terminal) executeCommand(template string, forcePlus bool, background bo
 		if len(info) == 0 {
 			t.uiMutex.Lock()
 		}
+		t.semantics.suspend()
 		t.tui.Pause(true)
 		cmd.Run()
 		t.tui.Resume(true, false)
+		t.semantics.resume()
 		t.mutex.Lock()
 		// NOTE: Using t.reqBox.Set(reqFullRedraw...) instead can cause a deadlock
 		t.fullRedraw()
@@ -6081,6 +6099,7 @@ func (t *Terminal) executeCommand(template string, forcePlus bool, background bo
 				return
 			case <-time.After(blockDuration):
 				if paused.CompareAndSwap(0, 1) {
+					t.semantics.suspend()
 					t.tui.Pause(false)
 				}
 			}
@@ -6103,6 +6122,7 @@ func (t *Terminal) executeCommand(template string, forcePlus bool, background bo
 		cancel()
 		if paused.CompareAndSwap(1, 2) {
 			t.tui.Resume(false, false)
+			t.semantics.resume()
 		}
 		t.mutex.Lock()
 
@@ -6660,6 +6680,9 @@ func (t *Terminal) Loop() error {
 		t.termSize = t.tui.Size()
 		t.resizeWindows(false, false)
 		t.window.Erase()
+		if t.semanticTree {
+			t.semantics = newSemantics(t)
+		}
 		t.mutex.Unlock()
 
 		t.reqBox.Set(reqPrompt, nil)
@@ -7020,6 +7043,7 @@ func (t *Terminal) Loop() error {
 					case reqReinit, reqResize, reqFullRedraw, reqRedraw:
 						if req == reqReinit {
 							t.tui.Resume(t.fullscreen, true)
+							t.semantics.restart()
 						}
 						if req == reqResize {
 							t.termSize = t.tui.Size()
@@ -7209,6 +7233,7 @@ func (t *Terminal) Loop() error {
 		var event tui.Event
 		actions := []*action{}
 		callbacks := []versionedCallback{}
+		var semanticAction *osc508.Action
 		select {
 		case event = <-t.keyChan:
 			needBarrier = true
@@ -7248,6 +7273,9 @@ func (t *Terminal) Loop() error {
 				}
 			}
 
+		case action := <-t.semantics.requests():
+			event = tui.Invalid.AsEvent()
+			semanticAction = &action
 		case callback := <-t.callbackChan:
 			event = tui.Invalid.AsEvent()
 			actions = append(actions, &action{t: actAsync})
@@ -7280,6 +7308,9 @@ func (t *Terminal) Loop() error {
 		previousInput := t.input
 		previousCx := t.cx
 		previousVersion := t.version
+		if semanticAction != nil {
+			actions = t.semantics.actionsFor(*semanticAction)
+		}
 		if event.Type < tui.Invalid {
 			t.lastKey = event.KeyName()
 			t.lastActivity = time.Now()
@@ -8383,6 +8414,7 @@ func (t *Terminal) Loop() error {
 					// The shell should print to the main screen
 					t.tui.Zoom(false)
 					t.tui.Clear()
+					t.semantics.stop()
 					t.tui.Pause(t.fullscreen)
 					notifyStop(p)
 					t.mutex.Unlock()

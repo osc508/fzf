@@ -1439,6 +1439,13 @@ Use ASCII characters instead of Unicode drawing characters to draw borders,
 the spinner and the horizontal separator.
 
 .TP
+.B "\-\-no\-semantic\-tree"
+Do not describe the finder to the terminal. By default, if the terminal supports
+the Semantic Tree Protocol (OSC 508), fzf tells it which part of the screen is
+the query, the list, and the preview, so that a screen reader can present them
+as such.
+
+.TP
 .B "\-\-ambidouble"
 Set this option if your terminal displays ambiguous width characters (e.g.
 box-drawing characters for borders) as 2 columns.
