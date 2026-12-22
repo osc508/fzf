@@ -190,12 +190,16 @@ func (r *LightRenderer) queryStartup() (row int, col int, pasteWasSet *bool) {
 		return
 	}
 	replies := r.queryTerminal(startupQueries)
-	before, paste, after := replies[0], replies[1], replies[2]
+	before, paste, after := replies[0], replies[1], replies[3]
 
 	if paste != nil && paste[1][0] != '0' {
 		// 1 = set, 3 = permanently set
 		set := paste[1][0] == '1' || paste[1][0] == '3'
 		pasteWasSet = &set
+	}
+	if semantics := replies[2]; semantics != nil {
+		// 1 = set, 2 = reset
+		r.semantics.supported = semantics[1][0] == '1' || semantics[1][0] == '2'
 	}
 	row, col = parseOffset(before)
 
@@ -274,6 +278,9 @@ func (r *LightRenderer) readAvailable(chunk []byte) int {
 		return 0
 	}
 	n, _ := util.Read(fd, chunk)
+	if n > 0 {
+		r.semantics.received(chunk[:n]...)
+	}
 	return n
 }
 
@@ -289,7 +296,7 @@ func (r *LightRenderer) readRest(buffer []byte, chunk []byte) []byte {
 		var wait int
 		if len(buffer) > 0 && buffer[len(buffer)-1] == Esc.Byte() {
 			wait = r.escDelay
-		} else if incompleteEscape(buffer) {
+		} else if incompleteEscape(buffer) || incompleteTextAction(buffer) {
 			wait = max(r.escDelay, defaultEscDelay)
 		}
 		if wait == 0 || !r.waitReadable(time.Duration(wait)*time.Millisecond) {
@@ -380,4 +387,31 @@ func (r *LightRenderer) Size() TermSize {
 		return TermSize{}
 	}
 	return TermSize{int(ws.Row), int(ws.Col), int(ws.Xpixel), int(ws.Ypixel)}
+}
+
+// SettleSemantics waits until the terminal has answered everything it was sent,
+// so that no answer is left for the program that reads the terminal next, which
+// would take it for something typed. The input loop may or may not be reading.
+func (r *LightRenderer) SettleSemantics() {
+	s := &settler{done: make(chan struct{})}
+	r.semantics.settler.Store(s)
+	defer r.semantics.settler.Store(nil)
+	r.flushRaw("\x1b[c")
+
+	deadline := time.Now().Add(settleTimeout)
+	chunk := make([]byte, 1) // Not a byte more than needed
+	for time.Now().Before(deadline) {
+		if r.semantics.reading.TryLock() {
+			read := r.waitReadable(escPollInterval*time.Millisecond) && r.readAvailable(chunk) > 0
+			r.semantics.reading.Unlock()
+			if read && !s.isDone() {
+				continue
+			}
+		}
+		select {
+		case <-s.done:
+			return
+		case <-time.After(escPollInterval * time.Millisecond):
+		}
+	}
 }

@@ -45,6 +45,9 @@ var firstColumnOffsetRegexp = regexp.MustCompile("\x1b\\[([0-9]+);1R")
 var pasteModeRegexp = regexp.MustCompile("\x00?\x1b\\[\\?2004;([0-4])\\$y")
 var pasteModeRegexpBegin = regexp.MustCompile("^\x1b\\[\\?2004;[0-4]\\$y")
 
+// DECRPM reply to the DECRQM query for OSC 508, the Semantic Tree Protocol
+var semanticsRegexp = regexp.MustCompile("\x00?\x1b\\[\\?2508;([0-4])\\$y")
+
 // A report to ask the terminal for, and the reply to recognize it by.
 type termQuery struct {
 	seq   string
@@ -53,6 +56,7 @@ type termQuery struct {
 
 var offsetQuery = termQuery{"6n", offsetRegexp}
 var pasteModeQuery = termQuery{"?2004$p", pasteModeRegexp}
+var semanticsQuery = termQuery{"?2508$p", semanticsRegexp}
 
 // What we ask the terminal at startup, in the order the queries go out.
 // A terminal answers them in that order, so the cursor position query is last
@@ -65,7 +69,7 @@ var pasteModeQuery = termQuery{"?2004$p", pasteModeRegexp}
 // after it, compare them, and clean the artifact if they don't match.
 //
 // Reference: https://ansicode.eversources.app/en/sequence/decrqm
-var startupQueries = []termQuery{offsetQuery, pasteModeQuery, offsetQuery}
+var startupQueries = []termQuery{offsetQuery, pasteModeQuery, semanticsQuery, offsetQuery}
 
 func (r *LightRenderer) Bell() {
 	r.flushRaw("\a")
@@ -154,8 +158,9 @@ func (r *LightRenderer) flush() {
 		if r.showCursor {
 			raw += "\x1b[?25h"
 		}
-		raw += "\x1b[?7h\x1b[?2026l"
+		raw += "\x1b[?7h"
 		r.outMutex.Lock()
+		raw += r.semantics.takeFrame() + "\x1b[?2026l"
 		fmt.Fprint(r.ttyout, raw)
 		r.flushedY, r.flushedX = r.y, r.x
 		r.outMutex.Unlock()
@@ -222,6 +227,8 @@ type LightRenderer struct {
 	// Whether bracketed paste was already on before we enabled it. Nil when
 	// the terminal did not answer the query.
 	pasteWasSet *bool
+
+	semantics semanticsIO
 
 	// Windows only
 	ttyinChannel    chan byte
@@ -572,15 +579,23 @@ func (r *LightRenderer) getBytesInternal(cancellable bool, buffer []byte, nonblo
 	// one would put a NUL in the middle of a reply still being assembled.
 	if result.ok() {
 		buffer = append(buffer, byte(c))
+		r.semantics.received(byte(c))
 	}
 
 	pc := c
+	waitedAt := 0
 	for {
 		c, result = r.getch(false, true)
 		if !result.ok() {
 			if retries > 0 {
 				retries--
 				time.Sleep(escPollInterval * time.Millisecond)
+				continue
+			}
+			// Once for each time the sequence grows
+			if len(buffer) > waitedAt && incompleteTextAction(buffer) {
+				waitedAt = len(buffer)
+				retries = max(r.escDelay, defaultEscDelay) / escPollInterval
 				continue
 			}
 			break
@@ -590,6 +605,7 @@ func (r *LightRenderer) getBytesInternal(cancellable bool, buffer []byte, nonblo
 			retries = 0
 		}
 		buffer = append(buffer, byte(c))
+		r.semantics.received(byte(c))
 		// Keep waiting while a sequence is still arriving. Dropping the budget
 		// after every byte left fzf parsing whatever the read happened to end on.
 		// Past the introducer this is not the ESC key, so the wait costs no
@@ -611,6 +627,9 @@ func (r *LightRenderer) getBytesInternal(cancellable bool, buffer []byte, nonblo
 }
 
 func (r *LightRenderer) GetChar(cancellable bool) Event {
+	r.semantics.reading.Lock()
+	defer r.semantics.reading.Unlock()
+
 	var err error
 	var result getCharResult
 	if len(r.buffer) == 0 {

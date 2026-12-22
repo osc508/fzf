@@ -211,3 +211,6 @@ func (r *LightRenderer) getch(cancellable bool, nonblock bool) (int, getCharResu
 		return 0, getCharError
 	}
 }
+
+// SettleSemantics does nothing, as fzf does not ask for OSC 508 here
+func (r *LightRenderer) SettleSemantics() {}
