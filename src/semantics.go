@@ -218,6 +218,8 @@ type semanticTreeBuilder struct {
 	t        *Terminal
 	handlers map[string]semanticHandler
 	focus    string
+	// The current item, if it is on screen
+	current string
 	// The row of the query, where fzf leaves the cursor, or -1
 	cursorRow int
 }
@@ -235,10 +237,19 @@ func (b *semanticTreeBuilder) build() osc508.Tree {
 
 	// The same order in every layout, with the best match first, so that moving
 	// forward through the tree always goes the same way
-	add(b.query(), b.status())
+	query := b.query()
+	add(query, b.status())
 	add(b.header()...)
 	add(b.list(), b.preview())
 	add(b.footer()...)
+
+	// The focus stays where typing goes, or a screen reader would not echo it
+	if query != nil {
+		b.focus = query.Key
+		query.ActiveDescendant = b.current
+	} else {
+		b.focus = b.current
+	}
 
 	tree := osc508.Tree{Root: root, Focus: b.focus}
 	if !t.fullscreen && !t.zoomed {
@@ -334,15 +345,14 @@ func (b *semanticTreeBuilder) query() *osc508.Element {
 		label = "Search"
 	}
 
-	// The focus is here unless an item has it
-	b.focus = semanticQueryKey
 	query := &osc508.Element{
 		Key:         semanticQueryKey,
-		Role:        osc508.RoleSearchbox,
+		Role:        osc508.RoleCombobox,
 		Label:       label,
 		Value:       string(t.input),
 		Placeholder: t.ghost,
 		Selection:   &osc508.Selection{Anchor: t.cx, Focus: t.cx},
+		Expanded:    osc508.True,
 		Controls:    []string{semanticListKey},
 	}
 	if t.inputWindow != nil {
@@ -485,7 +495,7 @@ func (b *semanticTreeBuilder) list() *osc508.Element {
 		option.Bounds = b.lineBounds(t.window, line, line+max(drawn.numLines, 1)-1)
 		list.Bounds = union(list.Bounds, option.Bounds)
 		if drawn.current {
-			b.focus = option.Key
+			b.current = option.Key
 		}
 		list.Children = append(list.Children, option)
 		position++
@@ -514,7 +524,7 @@ func (b *semanticTreeBuilder) option(drawn itemLine, position int, size int) *os
 		option.Description = "no match"
 	}
 	if t.multi > 0 {
-		// The focus already says which item is the current one
+		// The query already says which item is the current one
 		option.Selected = osc508.StateOf(drawn.selected)
 		option.CustomActions = []osc508.CustomAction{{ID: semanticToggle, Label: "Toggle selection"}}
 	}

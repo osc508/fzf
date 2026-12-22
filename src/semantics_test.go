@@ -95,9 +95,17 @@ func TestSemanticTree(t *testing.T) {
 	if two := options[0]; two.Label != "two 2" || two.Pos != 2 || two.Size != 4 || two.Selected != osc508.False {
 		t.Errorf("option: %+v", two)
 	}
-	if three := options[1]; three.Pos != 3 || three.Selected != osc508.True || tree.Focus != three.Key {
-		t.Errorf("option: %+v, focus %q", three, tree.Focus)
+	if three := options[1]; three.Pos != 3 || three.Selected != osc508.True || query.ActiveDescendant != three.Key || tree.Focus != query.Key {
+		t.Errorf("option: %+v, focus %q, active %q", three, tree.Focus, query.ActiveDescendant)
 	}
+
+	// Without a query to type in, the focus is on the item
+	term.inputless = true
+	_, elements, tree = buildSemantics(term)
+	if elements["query"] != nil || tree.Focus != options[1].Key {
+		t.Errorf("focus %q without a query", tree.Focus)
+	}
+	term.inputless = false
 
 	term.reading = true
 	_, elements, _ = buildSemantics(term)
@@ -115,6 +123,9 @@ func TestSemanticTreeWithoutMatch(t *testing.T) {
 		term.prevLines[i] = itemLine{valid: true, firstLine: i, empty: true}
 	}
 	_, elements, tree := buildSemantics(term)
+	if active := elements["query"].ActiveDescendant; active != "" {
+		t.Errorf("active %q without a match", active)
+	}
 	if tree.Focus != "query" || elements["status"].Label != "0 of 10 results" {
 		t.Errorf("focus %q, status %q", tree.Focus, elements["status"].Label)
 	}
