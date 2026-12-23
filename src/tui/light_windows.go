@@ -62,6 +62,9 @@ func (r *LightRenderer) initPlatform() error {
 	}
 	r.inHandle = uintptr(inHandle)
 
+	// Before anything else reads the input
+	r.semantics.supported = TerminalSupportsSemantics()
+
 	// channel for non-blocking reads. Buffer to make sure
 	// we get the ESC sets:
 	r.ttyinChannel = make(chan byte, 1024)
@@ -212,5 +215,37 @@ func (r *LightRenderer) getch(cancellable bool, nonblock bool) (int, getCharResu
 	}
 }
 
-// SettleSemantics does nothing, as fzf does not ask for OSC 508 here
-func (r *LightRenderer) SettleSemantics() {}
+// SettleSemantics waits until the terminal has answered everything it was sent,
+// so that no answer is left for the program that reads the terminal next, which
+// would take it for something typed. The input loop may or may not be reading.
+func (r *LightRenderer) SettleSemantics() {
+	s := &settler{done: make(chan struct{})}
+	r.semantics.settler.Store(s)
+	defer r.semantics.settler.Store(nil)
+	r.flushRaw("\x1b[c")
+
+	deadline := time.After(settleTimeout)
+	for {
+		// Only what the input loop leaves
+		var input chan byte
+		if r.semantics.reading.TryLock() {
+			input = r.ttyinChannel
+		}
+		done := false
+		select {
+		case <-s.done:
+			done = true
+		case <-deadline:
+			done = true
+		case b := <-input:
+			r.semantics.received(b)
+		case <-time.After(escPollInterval * time.Millisecond):
+		}
+		if input != nil {
+			r.semantics.reading.Unlock()
+		}
+		if done {
+			return
+		}
+	}
+}
