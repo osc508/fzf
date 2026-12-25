@@ -213,6 +213,31 @@ func (s *semantics) actionsFor(a osc508.Action) []*action {
 	return nil
 }
 
+// followFocus keeps track of whether the user is at the query or at an item,
+// after each action, and returns true if that changed. Called with the terminal
+// locked.
+func (t *Terminal) followFocus(a actionType, edited bool, moved bool) bool {
+	before := t.atItem
+	switch a {
+	case actBackwardChar, actBackwardWord, actBackwardSubWord, actBeginningOfLine,
+		actForwardChar, actForwardWord, actForwardSubWord, actEndOfLine,
+		actBackwardDeleteChar, actBackwardDeleteCharEof, actDeleteChar, actDeleteCharEof,
+		actClearQuery, actCancel:
+		// Also when there is nothing left to move over or to delete
+		edited = true
+	case actUp, actDown, actUpMatch, actDownMatch, actPageUp, actPageDown,
+		actHalfPageUp, actHalfPageDown, actFirst, actLast, actPosition:
+		// Also at the end of the list
+		moved = true
+	}
+	if edited {
+		t.atItem = false
+	} else if moved {
+		t.atItem = true
+	}
+	return t.atItem != before
+}
+
 // semanticTreeBuilder makes one tree.
 type semanticTreeBuilder struct {
 	t        *Terminal
@@ -243,8 +268,10 @@ func (b *semanticTreeBuilder) build() osc508.Tree {
 	add(b.list(), b.preview())
 	add(b.footer()...)
 
-	// The focus stays where typing goes, or a screen reader would not echo it
-	if query != nil {
+	// The focus is where typing goes, or a screen reader would not echo it. When
+	// the user goes to an item, the focus goes along until they are back at the
+	// query, because VoiceOver only leaves an item when the focus does.
+	if query != nil && !(t.atItem && len(b.current) > 0) {
 		b.focus = query.Key
 		query.ActiveDescendant = b.current
 	} else {

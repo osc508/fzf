@@ -99,6 +99,26 @@ func TestSemanticTree(t *testing.T) {
 		t.Errorf("option: %+v, focus %q, active %q", three, tree.Focus, query.ActiveDescendant)
 	}
 
+	// The focus follows the user to the item, and back to the query
+	for _, step := range []struct {
+		action        actionType
+		edited, moved bool
+		focus         string
+	}{
+		{actUp, false, true, options[1].Key},
+		{actTogglePreview, false, false, options[1].Key},
+		{actChar, true, false, query.Key},
+		{actDown, false, false, options[1].Key}, // at the end of the list
+		{actBackwardChar, false, false, query.Key},
+		{actToggleDown, false, true, options[1].Key},
+		{actBackwardDeleteChar, true, false, query.Key},
+	} {
+		term.followFocus(step.action, step.edited, step.moved)
+		if _, _, tree := buildSemantics(term); tree.Focus != step.focus {
+			t.Errorf("focus %q after action %v", tree.Focus, step.action)
+		}
+	}
+
 	// Without a query to type in, the focus is on the item
 	term.inputless = true
 	_, elements, tree = buildSemantics(term)

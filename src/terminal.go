@@ -498,6 +498,7 @@ type Terminal struct {
 	setNativeLabel       func(string)
 	semanticTree         bool
 	semantics            *semantics
+	atItem               bool
 	paneZoomer           paneZoomer
 	numLinesCache        map[int32]numLinesCacheValue
 	lastActivity         time.Time
@@ -7413,6 +7414,7 @@ func (t *Terminal) Loop() error {
 			return true
 		}
 		doAction = func(a *action) bool {
+			currentCy := t.cy
 			// Keep track of the current query before the action is executed,
 			// so we can restore it when the input section is hidden (--no-input).
 			// * By doing this, we don't have to add a conditional branch to each
@@ -8932,6 +8934,9 @@ func (t *Terminal) Loop() error {
 				}
 			}
 
+			if t.followFocus(a.t, string(t.input) != string(currentInput), t.cy != currentCy) && t.semantics != nil {
+				req(reqSemantics) // Nothing else may have changed on the screen
+			}
 			if !processExecution(a.t) {
 				t.lastAction = a.t
 			}
