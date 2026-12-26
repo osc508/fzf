@@ -55,7 +55,19 @@ func TestQueryStartup(t *testing.T) {
 		row, col int
 		paste    string // "", "true" or "false"
 		erase    int    // columns the echo took, and so erasures expected
+
+		semantics bool
 	}{
+		{
+			name:    "semantics supported",
+			replies: "\x1b[5;10R\x1b[?2004;2$y\x1b[?2508;2$y\x1b[5;10R",
+			row:     4, col: 9, paste: "false", semantics: true,
+		},
+		{
+			name:    "semantics not recognized",
+			replies: "\x1b[5;10R\x1b[?2004;2$y\x1b[?2508;0$y\x1b[5;10R",
+			row:     4, col: 9, paste: "false",
+		},
 		{
 			name:    "mode already set",
 			replies: "\x1b[5;10R\x1b[?2004;1$y\x1b[5;10R",
@@ -123,8 +135,11 @@ func TestQueryStartup(t *testing.T) {
 			if got := strings.Count(out, eraseEcho); got != tc.erase {
 				t.Errorf("erased %d columns, want %d (wrote %q)", got, tc.erase, out)
 			}
-			// The paste mode query has to sit between two position queries
-			if want := "\x1b[6n\x1b[?2004$p\x1b[6n"; !strings.Contains(out, want) {
+			if r.SupportsSemantics() != tc.semantics {
+				t.Errorf("semantics %v, want %v", r.SupportsSemantics(), tc.semantics)
+			}
+			// The mode queries have to sit between two position queries
+			if want := "\x1b[6n\x1b[?2004$p\x1b[?2508$p\x1b[6n"; !strings.Contains(out, want) {
 				t.Errorf("queries %q, want %q in order", out, want)
 			}
 		})
