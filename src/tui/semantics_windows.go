@@ -13,26 +13,6 @@ import (
 // How long to wait for the terminal to say whether it supports OSC 508
 const semanticsQueryTimeout = 500 * time.Millisecond
 
-const keyEvent = 1
-
-// inputRecord is an INPUT_RECORD, as it is for a key.
-type inputRecord struct {
-	eventType   uint16
-	_           uint16
-	keyDown     int32
-	repeatCount uint16
-	keyCode     uint16
-	scanCode    uint16
-	char        uint16
-	controlKeys uint32
-}
-
-var (
-	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
-	readConsoleInput  = kernel32.NewProc("ReadConsoleInputW")
-	writeConsoleInput = kernel32.NewProc("WriteConsoleInputW")
-)
-
 // TerminalSupportsSemantics reports whether the terminal says that it supports
 // OSC 508. It asks once, and the first call has to come before anything else
 // reads the input, because the renderer to use depends on the answer.

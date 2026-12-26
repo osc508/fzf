@@ -7,12 +7,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/junegunn/fzf/src/util"
 	"golang.org/x/sys/windows"
 )
 
 const (
 	timeoutInterval = 10
+
+	// How often to check that the console is still in the modes we need, in ms
+	modeCheckInterval = 50
 )
 
 var (
@@ -96,24 +98,40 @@ func (r *LightRenderer) setupTerminal() {
 	// syscall.SetNonblock() is a NOOP under Windows.
 	current := counter
 	go func() {
-		fd := int(r.inHandle)
-		b := make([]byte, 1)
+		in := windows.Handle(r.inHandle)
+		var decoder recordDecoder
 		for {
-			if _, err := util.Read(fd, b); err == nil {
-				r.mutex.Lock()
-				// This condition prevents the goroutine from running after the renderer
-				// has been closed or paused.
-				if current != counter {
-					r.mutex.Unlock()
-					break
-				}
-				r.ttyinChannel <- b[0]
-				// HACK: if run from PSReadline, something resets ConsoleMode to remove ENABLE_VIRTUAL_TERMINAL_INPUT.
-				windows.SetConsoleMode(windows.Handle(r.inHandle), consoleFlagsInput)
+			event, _ := windows.WaitForSingleObject(in, modeCheckInterval)
+
+			r.mutex.Lock()
+			// This condition prevents the goroutine from running after the renderer
+			// has been closed or paused.
+			if current != counter {
 				r.mutex.Unlock()
+				break
 			}
+			// Another process can change the modes while we run. PSReadline does, and
+			// so does the left side of "dir /b | fzf" in cmd.exe when it ends, often
+			// just after we have started.
+			keepConsoleMode(in, consoleFlagsInput)
+			keepConsoleMode(windows.Handle(r.outHandle), consoleFlagsOutput)
+			if event == windows.WAIT_OBJECT_0 {
+				// Not a read of the console as a file: one that begins in the wrong mode
+				// echoes what is typed and returns after ENTER only
+				for _, b := range decoder.decode(readRecords(in)) {
+					r.ttyinChannel <- b
+				}
+			}
+			r.mutex.Unlock()
 		}
 	}()
+}
+
+func keepConsoleMode(handle windows.Handle, mode uint32) {
+	var now uint32
+	if windows.GetConsoleMode(handle, &now) == nil && now != mode {
+		windows.SetConsoleMode(handle, mode)
+	}
 }
 
 func (r *LightRenderer) restoreTerminal() {
